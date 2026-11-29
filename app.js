@@ -265,8 +265,12 @@ async function runAction(kind) {
         const result = await activeModel.generateContent(prompt);
         const response = result.response;
         const output = response.text();
-        // inferenceSource is "ON_DEVICE" or "IN_CLOUD" (JS SDK v12.5.0+).
-        const source = response.inferenceSource || "UNKNOWN";
+        // inferenceSource is "ON_DEVICE" or "IN_CLOUD" per the SDK docs,
+        // but the live value arrives lowercase ("in_cloud") — normalize
+        // before comparing, otherwise the badge falls through to "Gemini AI".
+        const source = String(
+          response.inferenceSource || "UNKNOWN"
+        ).toUpperCase();
         showResult(kind, output, source);
         addToHistory({ kind, input: text, output, source });
         setStatus(
