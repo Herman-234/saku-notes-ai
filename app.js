@@ -237,6 +237,16 @@ function setBusy(busy) {
   else if (aiReady) setAiPill("AI: ready — hybrid", "ready");
 }
 
+// A complete answer ends with terminal punctuation. The cloud endpoint
+// sometimes aborts a stream mid-sentence (seen live 29 Nov 2026: a summary
+// ending in "karena", and a "signal is aborted without reason" error) and
+// the SDK still resolves with the partial text — treat that as a failure
+// so the next model is tried instead of showing a cut-off answer.
+function looksComplete(text) {
+  const t = (text || "").trim();
+  return t.length > 0 && /[.!?…:”"')\]]$/.test(t);
+}
+
 async function runAction(kind) {
   const text = els.note.value.trim();
   if (!text) {
@@ -258,7 +268,10 @@ async function runAction(kind) {
     const prompt = buildPrompt(kind, text);
     // Try the cloud models in order: if one times out (503) or is busy,
     // fall through to the next instead of failing the whole action.
+    // If every model answers but cut off mid-sentence, show the longest
+    // partial answer rather than failing outright.
     let lastErr = null;
+    let bestOutput = null; // { output, source }
     for (const cloudModel of CLOUD_MODELS) {
       try {
         const activeModel = await getModel(cloudModel);
@@ -271,6 +284,12 @@ async function runAction(kind) {
         const source = String(
           response.inferenceSource || "UNKNOWN"
         ).toUpperCase();
+        if (!looksComplete(output)) {
+          if (!bestOutput || output.length > bestOutput.output.length) {
+            bestOutput = { output, source };
+          }
+          throw new Error("Incomplete response from " + cloudModel);
+        }
         showResult(kind, output, source);
         addToHistory({ kind, input: text, output, source });
         setStatus(
@@ -281,12 +300,13 @@ async function runAction(kind) {
               : "Done."
         );
         lastErr = null;
+        bestOutput = null;
         break;
       } catch (err) {
         lastErr = err;
         const msg = err && err.message ? err.message : String(err);
         const retryable =
-          /503|429|404|500|502|504|Deadline expired|overloaded|UNAVAILABLE|high demand/i.test(
+          /503|429|404|500|502|504|Deadline expired|overloaded|UNAVAILABLE|high demand|incomplete/i.test(
             msg
           );
         const isLast = cloudModel === CLOUD_MODELS[CLOUD_MODELS.length - 1];
@@ -300,7 +320,22 @@ async function runAction(kind) {
         );
       }
     }
-    if (lastErr) throw lastErr;
+    if (lastErr) {
+      if (bestOutput) {
+        showResult(kind, bestOutput.output, bestOutput.source);
+        addToHistory({
+          kind,
+          input: text,
+          output: bestOutput.output,
+          source: bestOutput.source,
+        });
+        setStatus(
+          "Done — the answer looks cut off (the model stopped early). Try again for a fuller answer."
+        );
+      } else {
+        throw lastErr;
+      }
+    }
   } catch (err) {
     console.error("[SakuNotes] generateContent failed:", err);
     setStatus(
