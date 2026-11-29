@@ -138,10 +138,11 @@ async function getModel() {
   const fb = await loadFirebase();
   model = fb.getGenerativeModel(ai, {
     mode: fb.InferenceMode.PREFER_ON_DEVICE,
-    // Explicit cloud fallback model (SDK default is gemini-3.5-flash-lite
-    // from v13; pinning gemini-2.5-flash keeps behaviour identical on v12).
+    // Explicit cloud fallback model. gemini-2.5-flash was pinned originally,
+    // but the live API returns 404 for new projects as of 29 Nov 2026
+    // ("no longer available to new users") and recommends gemini-3.8-flash.
     inCloudParams: {
-      model: "gemini-2.5-flash",
+      model: "gemini-3.8-flash",
       generationConfig: { maxOutputTokens: 600 },
     },
     // On-device (Gemini Nano 4 via Chrome Prompt API) configuration.
