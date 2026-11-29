@@ -13,14 +13,13 @@
 // itself stays on Google's servers and is never pasted here.
 
 export const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.appspot.com",
-  messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-  appId: "YOUR_APP_ID",
-  // measurementId is optional — leave it as-is if your project has none.
-  measurementId: "YOUR_MEASUREMENT_ID",
+  apiKey: "AIzaSyDoH_zNXlSOSVYKAEytDQv63mW_W8Rg4s4",
+  authDomain: "sakunotes-8aea1.firebaseapp.com",
+  projectId: "sakunotes-8aea1",
+  storageBucket: "sakunotes-8aea1.firebasestorage.app",
+  messagingSenderId: "895170366724",
+  appId: "1:895170366724:web:9ddbf4c053662dcf3b9451",
+  measurementId: "G-409QC53G2X",
 };
 
 // Set to true while testing from localhost to use the App Check debug
