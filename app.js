@@ -23,7 +23,7 @@
 import {
   firebaseConfig,
   appCheckDebug,
-  recaptchaV3SiteKey,
+  recaptchaEnterpriseSiteKey,
   FIREBASE_CONFIGURED,
 } from "./firebase-config.js";
 
@@ -60,7 +60,7 @@ const HISTORY_MAX = 20;
 // ---------------------------------------------------------------------------
 // Firebase / AI state
 // ---------------------------------------------------------------------------
-let firebaseModules = null; // { initializeApp, initializeAppCheck, ReCaptchaV3Provider, getAI, getGenerativeModel, GoogleAIBackend, InferenceMode }
+let firebaseModules = null; // { initializeApp, initializeAppCheck, ReCaptchaEnterpriseProvider, getAI, getGenerativeModel, GoogleAIBackend, InferenceMode }
 let firebaseApp = null;
 let ai = null;
 let model = null; // created lazily on first user interaction (docs requirement)
@@ -100,13 +100,16 @@ async function initFirebase() {
     firebaseApp = fb.initializeApp(firebaseConfig);
 
     // App Check is enforced for AI Logic by the console guided setup.
-    // Debug provider (localhost testing) or reCAPTCHA v3 (public demo).
+    // Debug provider (localhost testing) or reCAPTCHA Enterprise
+    // (Fraud Defense, public demo).
     if (appCheckDebug) {
       self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
-    if (recaptchaV3SiteKey) {
+    if (recaptchaEnterpriseSiteKey) {
       fb.initializeAppCheck(firebaseApp, {
-        provider: new fb.ReCaptchaV3Provider(recaptchaV3SiteKey),
+        provider: new fb.ReCaptchaEnterpriseProvider(
+          recaptchaEnterpriseSiteKey
+        ),
         isTokenAutoRefreshEnabled: true,
       });
     } else if (appCheckDebug) {

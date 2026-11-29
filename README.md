@@ -86,10 +86,11 @@ To turn the AI on:
    apps > Web) and copy the `firebaseConfig` object into
    `firebase-config.js`.
 4. **App Check — pick one:**
-   - **Public demo:** create a **reCAPTCHA v3** site key (Google Cloud
-     console > Security > reCAPTCHA, or via the Firebase console App Check
-     page), register it for your web app, and paste the site key as
-     `recaptchaV3SiteKey` in `firebase-config.js`.
+   - **Public demo:** create a **reCAPTCHA Enterprise (Fraud Defense)**
+     site key (Google Cloud console > Security > Fraud Defense > Keys),
+     register it for your web app in Firebase console > Security > App
+     Check > Apps, and paste the site key as
+     `recaptchaEnterpriseSiteKey` in `firebase-config.js`.
    - **Local testing:** set `appCheckDebug = true` in `firebase-config.js`.
      On first run the browser console prints an App Check debug token —
      register it in Firebase console > **Security > App Check > Apps >

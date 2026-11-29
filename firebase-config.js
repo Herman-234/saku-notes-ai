@@ -4,9 +4,10 @@
 //   1. Create a Firebase project at https://console.firebase.google.com
 //   2. Go to AI Services > AI Logic > Get started (pick "Gemini Developer API")
 //   3. Register a Web app and copy the firebaseConfig object here.
-//   4. App Check: create a reCAPTCHA v3 site key and paste it below, or set
-//      appCheckDebug to true while testing from localhost (debug tokens are
-//      accepted for the #BuildHybridAI submission).
+//   4. App Check: create a reCAPTCHA Enterprise (Fraud Defense) site key
+//      and paste it below, or set appCheckDebug to true while testing
+//      from localhost (debug tokens are accepted for the #BuildHybridAI
+//      submission).
 //
 // The Firebase config below is NOT a secret key for paid access — it is the
 // public client config Firebase gives every web app. The Gemini API key
@@ -28,10 +29,13 @@ export const firebaseConfig = {
 // "Manage debug tokens". Keep this false on the public demo.
 export const appCheckDebug = false;
 
-// reCAPTCHA v3 site key for App Check on the public demo. Leave "" to skip
+// reCAPTCHA Enterprise (Fraud Defense) site key for App Check on the
+// public demo. This is a SITE key (starts with 6L...) — it is meant to be
+// embedded in a public web page, it is NOT a secret key. Leave "" to skip
 // App Check setup here — but note that the AI Logic guided setup enforces
 // App Check, so AI calls will fail until a provider is configured.
-export const recaptchaV3SiteKey = "";
+export const recaptchaEnterpriseSiteKey =
+  "6LcX2TcuAAAAAKcGNY18OZDSLzPrE5014hfPfG8g";
 
 // True once a real Firebase config has been pasted in above.
 export const FIREBASE_CONFIGURED =
