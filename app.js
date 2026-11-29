@@ -1,0 +1,436 @@
+// SakuNotes — pocket notes supercharged by Firebase AI Logic hybrid inference.
+//
+// HOW THE AI WORKS (exact API, from https://firebase.google.com/docs/ai-logic):
+//   import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode }
+//     from "firebase/ai";
+//   const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
+//   const model = getGenerativeModel(ai, { mode: InferenceMode.PREFER_ON_DEVICE, ... });
+//   const result = await model.generateContent(prompt);
+//   result.response.text()              -> the answer
+//   result.response.inferenceSource     -> "ON_DEVICE" or "IN_CLOUD" (JS SDK v12.5.0+)
+//
+// PREFER_ON_DEVICE means: run on the on-device model (Gemini Nano 4, via
+// Chrome's Prompt API) when it is available, and fall back seamlessly to the
+// cloud-hosted model (Gemini Flash) when it is not. getGenerativeModel must be
+// called after / on a user interaction — so we create the model lazily inside
+// the button click handler, exactly as the docs require.
+//
+// All AI calls go through Firebase AI Logic. No other model API is called.
+//
+// Firebase is loaded with dynamic import() so the page UI (history, offline
+// indicator, setup banner) still works even if the CDN is unreachable.
+
+import {
+  firebaseConfig,
+  appCheckDebug,
+  recaptchaV3SiteKey,
+  FIREBASE_CONFIGURED,
+} from "./firebase-config.js";
+
+const FIREBASE_CDN = "https://www.gstatic.com/firebasejs/12.5.0";
+
+// ---------------------------------------------------------------------------
+// DOM
+// ---------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const els = {
+  note: $("note"),
+  charCount: $("char-count"),
+  sampleBtn: $("sample-btn"),
+  clearBtn: $("clear-btn"),
+  summarizeBtn: $("btn-summarize"),
+  simplifyBtn: $("btn-simplify"),
+  translateBtn: $("btn-translate"),
+  aiPill: $("ai-pill"),
+  netPill: $("net-pill"),
+  setupBanner: $("setup-banner"),
+  status: $("status"),
+  resultCard: $("result-card"),
+  resultBadge: $("result-badge"),
+  resultText: $("result-text"),
+  copyBtn: $("copy-btn"),
+  historyList: $("history-list"),
+  historyEmpty: $("history-empty"),
+  historyClear: $("history-clear"),
+};
+
+const HISTORY_KEY = "sakunotes-history-v1";
+const HISTORY_MAX = 20;
+
+// ---------------------------------------------------------------------------
+// Firebase / AI state
+// ---------------------------------------------------------------------------
+let firebaseModules = null; // { initializeApp, initializeAppCheck, ReCaptchaV3Provider, getAI, getGenerativeModel, GoogleAIBackend, InferenceMode }
+let firebaseApp = null;
+let ai = null;
+let model = null; // created lazily on first user interaction (docs requirement)
+let aiReady = false;
+
+function setAiPill(text, kind) {
+  els.aiPill.textContent = text;
+  els.aiPill.dataset.kind = kind; // "off" | "ready" | "busy" | "error"
+}
+
+function setStatus(text) {
+  els.status.textContent = text;
+}
+
+async function loadFirebase() {
+  if (firebaseModules) return firebaseModules;
+  const [appMod, checkMod, aiMod] = await Promise.all([
+    import(`${FIREBASE_CDN}/firebase-app.js`),
+    import(`${FIREBASE_CDN}/firebase-app-check.js`),
+    import(`${FIREBASE_CDN}/firebase-ai.js`),
+  ]);
+  firebaseModules = { ...appMod, ...checkMod, ...aiMod };
+  return firebaseModules;
+}
+
+async function initFirebase() {
+  if (!FIREBASE_CONFIGURED) {
+    setAiPill("AI: not configured", "off");
+    els.setupBanner.hidden = false;
+    setStatus(
+      "Paste your Firebase config into firebase-config.js to turn the AI on — see Setup in the README."
+    );
+    return;
+  }
+  try {
+    const fb = await loadFirebase();
+    firebaseApp = fb.initializeApp(firebaseConfig);
+
+    // App Check is enforced for AI Logic by the console guided setup.
+    // Debug provider (localhost testing) or reCAPTCHA v3 (public demo).
+    if (appCheckDebug) {
+      self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+    }
+    if (recaptchaV3SiteKey) {
+      fb.initializeAppCheck(firebaseApp, {
+        provider: new fb.ReCaptchaV3Provider(recaptchaV3SiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } else if (appCheckDebug) {
+      fb.initializeAppCheck(firebaseApp);
+    }
+
+    // Gemini Developer API backend (free tier, no billing needed).
+    ai = fb.getAI(firebaseApp, { backend: new fb.GoogleAIBackend() });
+    aiReady = true;
+    setAiPill("AI: ready — hybrid", "ready");
+    setStatus(
+      "Ready. Type or paste a note, then pick an action. On-device first, cloud fallback."
+    );
+  } catch (err) {
+    console.error("[SakuNotes] Firebase init failed:", err);
+    setAiPill("AI: setup error", "error");
+    setStatus(
+      "Firebase could not start (" +
+        (err && err.message ? err.message : err) +
+        "). Check firebase-config.js and your connection."
+    );
+  }
+}
+
+// Lazily create the GenerativeModel on the user's click (required by the
+// hybrid inference docs for inferenceMode to apply).
+async function getModel() {
+  if (model) return model;
+  const fb = await loadFirebase();
+  model = fb.getGenerativeModel(ai, {
+    mode: fb.InferenceMode.PREFER_ON_DEVICE,
+    // Explicit cloud fallback model (SDK default is gemini-3.5-flash-lite
+    // from v13; pinning gemini-2.5-flash keeps behaviour identical on v12).
+    inCloudParams: {
+      model: "gemini-2.5-flash",
+      generationConfig: { maxOutputTokens: 600 },
+    },
+    // On-device (Gemini Nano 4 via Chrome Prompt API) configuration.
+    onDeviceParams: {
+      createOptions: {
+        expectedInputs: [{ type: "text", languages: ["en", "id"] }],
+        expectedOutputs: [{ type: "text", languages: ["en", "id"] }],
+        initialPrompts: [
+          {
+            role: "system",
+            content: [
+              {
+                type: "text",
+                value:
+                  "You are SakuNotes, a concise pocket-notes assistant. Keep answers short and plain. Answer in the same language as the request unless asked to translate.",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  return model;
+}
+
+// ---------------------------------------------------------------------------
+// Prompts
+// ---------------------------------------------------------------------------
+function buildPrompt(kind, text) {
+  if (kind === "summarize") {
+    return (
+      "Summarize the following note in 3 short bullet points. " +
+      "Keep the key facts and numbers.\n\nNote:\n" +
+      text
+    );
+  }
+  if (kind === "simplify") {
+    return (
+      "Rewrite the following text in simple, plain language that a 12-year-old " +
+      "can understand. Keep all the facts, drop the jargon.\n\nText:\n" +
+      text
+    );
+  }
+  // translate
+  const dir = document.querySelector(
+    'input[name="translate-dir"]:checked'
+  ).value;
+  if (dir === "id-en") {
+    return (
+      "Translate the following Indonesian text to natural English. " +
+      "Reply with only the translation, no explanation.\n\n" +
+      text
+    );
+  }
+  return (
+    "Translate the following English text to natural Indonesian. " +
+    "Reply with only the translation, no explanation.\n\n" +
+    text
+  );
+}
+
+const KIND_LABEL = {
+  summarize: "Summarize",
+  simplify: "Simplify",
+  translate: "Translate",
+};
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+function setBusy(busy) {
+  for (const b of [els.summarizeBtn, els.simplifyBtn, els.translateBtn]) {
+    b.disabled = busy;
+  }
+  if (busy) setAiPill("AI: thinking…", "busy");
+  else if (aiReady) setAiPill("AI: ready — hybrid", "ready");
+}
+
+async function runAction(kind) {
+  const text = els.note.value.trim();
+  if (!text) {
+    setStatus("Type or paste a note first — then pick an action.");
+    els.note.focus();
+    return;
+  }
+  if (!aiReady) {
+    setStatus(
+      "AI is not configured yet. Paste your Firebase config into firebase-config.js (see Setup in the README)."
+    );
+    els.setupBanner.hidden = false;
+    return;
+  }
+  setBusy(true);
+  setStatus("Thinking… trying on-device first, cloud if needed.");
+  els.resultCard.hidden = true;
+  try {
+    const prompt = buildPrompt(kind, text);
+    const activeModel = await getModel();
+    const result = await activeModel.generateContent(prompt);
+    const response = result.response;
+    const output = response.text();
+    // inferenceSource is "ON_DEVICE" or "IN_CLOUD" (JS SDK v12.5.0+).
+    const source = response.inferenceSource || "UNKNOWN";
+    showResult(kind, output, source);
+    addToHistory({ kind, input: text, output, source });
+    setStatus(
+      source === "ON_DEVICE"
+        ? "Done — answered on-device (Gemini Nano), private and free."
+        : source === "IN_CLOUD"
+          ? "Done — answered in the cloud (Gemini Flash)."
+          : "Done."
+    );
+  } catch (err) {
+    console.error("[SakuNotes] generateContent failed:", err);
+    setStatus(
+      "That request failed: " +
+        (err && err.message ? err.message : err) +
+        " — check the Firebase setup (AI Logic enabled? App Check token registered?)."
+    );
+  } finally {
+    setBusy(false);
+  }
+}
+
+function showResult(kind, output, source) {
+  els.resultCard.hidden = false;
+  els.resultText.textContent = output;
+  const badge = els.resultBadge;
+  if (source === "ON_DEVICE") {
+    badge.textContent = "On-device · Gemini Nano";
+    badge.dataset.engine = "device";
+  } else if (source === "IN_CLOUD") {
+    badge.textContent = "Cloud · Gemini Flash";
+    badge.dataset.engine = "cloud";
+  } else {
+    badge.textContent = "Gemini AI";
+    badge.dataset.engine = "unknown";
+  }
+  badge.title = KIND_LABEL[kind] + " — inference source: " + source;
+  els.resultCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// ---------------------------------------------------------------------------
+// History (localStorage — on this device only, nothing leaves the browser)
+// ---------------------------------------------------------------------------
+function loadHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY)) || [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(items) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
+  } catch {
+    // Storage full or unavailable (private mode) — history just won't persist.
+  }
+}
+
+function addToHistory(entry) {
+  const items = loadHistory();
+  items.unshift({
+    id: Date.now(),
+    kind: entry.kind,
+    input: entry.input.slice(0, 120),
+    output: entry.output,
+    source: entry.source,
+  });
+  saveHistory(items.slice(0, HISTORY_MAX));
+  renderHistory();
+}
+
+function renderHistory() {
+  const items = loadHistory();
+  els.historyList.innerHTML = "";
+  els.historyEmpty.hidden = items.length > 0;
+  els.historyClear.disabled = items.length === 0;
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.className = "history-item";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "history-head";
+    const label = document.createElement("span");
+    label.className = "history-kind";
+    label.textContent =
+      KIND_LABEL[item.kind] +
+      " · " +
+      (item.source === "ON_DEVICE"
+        ? "On-device"
+        : item.source === "IN_CLOUD"
+          ? "Cloud"
+          : "AI");
+    const preview = document.createElement("span");
+    preview.className = "history-preview";
+    preview.textContent = item.input;
+    const when = document.createElement("span");
+    when.className = "history-time";
+    when.textContent = item.time
+      ? new Date(item.time).toLocaleString()
+      : "";
+    head.append(label, preview, when);
+    head.addEventListener("click", () => {
+      els.note.value = item.input;
+      updateCharCount();
+      showResult(item.kind, item.output, item.source);
+      setStatus("Restored from history.");
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "history-del";
+    del.textContent = "✕";
+    del.setAttribute("aria-label", "Delete this history item");
+    del.addEventListener("click", () => {
+      saveHistory(loadHistory().filter((h) => h.id !== item.id));
+      renderHistory();
+    });
+    li.append(head, del);
+    els.historyList.appendChild(li);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Offline indicator
+// ---------------------------------------------------------------------------
+function updateNetPill() {
+  if (navigator.onLine) {
+    els.netPill.textContent = "Online";
+    els.netPill.dataset.kind = "online";
+  } else {
+    els.netPill.textContent = "Offline — on-device still works in Chrome desktop";
+    els.netPill.dataset.kind = "offline";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Misc UI
+// ---------------------------------------------------------------------------
+function updateCharCount() {
+  els.charCount.textContent = els.note.value.length + " characters";
+}
+
+const SAMPLE_NOTE =
+  "Pasar pagi di Bandung hari ini ramai sekali. Pedagang sayur dari Lembang " +
+  "datang lebih awal karena harga cabai naik ke Rp45.000 per kilo. Ibu Sari " +
+  "membeli 2 kg tomat, 1 kg bawang merah, dan sekantong plastik besar berisi " +
+  "bayam untuk dijual lagi di warungnya. Ia berharap hujan tidak turun sore " +
+  "nanti supaya dagangannya tidak basah.";
+
+function wireUI() {
+  els.note.addEventListener("input", updateCharCount);
+  els.sampleBtn.addEventListener("click", () => {
+    els.note.value = SAMPLE_NOTE;
+    updateCharCount();
+    setStatus("Sample note loaded — try Summarize, Simplify or Translate.");
+    els.note.focus();
+  });
+  els.clearBtn.addEventListener("click", () => {
+    els.note.value = "";
+    updateCharCount();
+    els.note.focus();
+  });
+  els.summarizeBtn.addEventListener("click", () => runAction("summarize"));
+  els.simplifyBtn.addEventListener("click", () => runAction("simplify"));
+  els.translateBtn.addEventListener("click", () => runAction("translate"));
+  els.copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(els.resultText.textContent);
+      setStatus("Copied to clipboard.");
+    } catch {
+      setStatus("Copy failed — select the text and copy it manually.");
+    }
+  });
+  els.historyClear.addEventListener("click", () => {
+    saveHistory([]);
+    renderHistory();
+    setStatus("History cleared.");
+  });
+  window.addEventListener("online", updateNetPill);
+  window.addEventListener("offline", updateNetPill);
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+updateCharCount();
+updateNetPill();
+renderHistory();
+wireUI();
+initFirebase();
