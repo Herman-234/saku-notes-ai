@@ -63,7 +63,6 @@ const HISTORY_MAX = 20;
 let firebaseModules = null; // { initializeApp, initializeAppCheck, ReCaptchaEnterpriseProvider, getAI, getGenerativeModel, GoogleAIBackend, InferenceMode }
 let firebaseApp = null;
 let ai = null;
-let model = null; // created lazily on first user interaction (docs requirement)
 let aiReady = false;
 
 function setAiPill(text, kind) {
@@ -134,18 +133,31 @@ async function initFirebase() {
   }
 }
 
+// Cloud models tried in order when the primary is busy. gemini-3.8-flash is
+// the current main Flash model, but it returns 503 "Deadline expired" when
+// overloaded (seen live 29 Nov 2026 on all three actions); gemini-3.6-flash
+// and gemini-3.5-flash-lite are the older Flash models the Firebase docs
+// still list, and other apps fall back to them the same way.
+const CLOUD_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+];
+const modelByCloud = {};
+
 // Lazily create the GenerativeModel on the user's click (required by the
-// hybrid inference docs for inferenceMode to apply).
-async function getModel() {
-  if (model) return model;
+// hybrid inference docs for inferenceMode to apply). One instance per cloud
+// model name, cached so a retry reuses the same instance.
+async function getModel(cloudModel) {
+  if (modelByCloud[cloudModel]) return modelByCloud[cloudModel];
   const fb = await loadFirebase();
-  model = fb.getGenerativeModel(ai, {
+  const created = fb.getGenerativeModel(ai, {
     mode: fb.InferenceMode.PREFER_ON_DEVICE,
     // Explicit cloud fallback model. gemini-2.5-flash was pinned originally,
     // but the live API returns 404 for new projects as of 29 Nov 2026
     // ("no longer available to new users") and recommends gemini-3.8-flash.
     inCloudParams: {
-      model: "gemini-3.8-flash",
+      model: cloudModel,
       generationConfig: { maxOutputTokens: 600 },
     },
     // On-device (Gemini Nano 4 via Chrome Prompt API) configuration.
@@ -168,7 +180,8 @@ async function getModel() {
       },
     },
   });
-  return model;
+  modelByCloud[cloudModel] = created;
+  return created;
 }
 
 // ---------------------------------------------------------------------------
@@ -243,21 +256,47 @@ async function runAction(kind) {
   els.resultCard.hidden = true;
   try {
     const prompt = buildPrompt(kind, text);
-    const activeModel = await getModel();
-    const result = await activeModel.generateContent(prompt);
-    const response = result.response;
-    const output = response.text();
-    // inferenceSource is "ON_DEVICE" or "IN_CLOUD" (JS SDK v12.5.0+).
-    const source = response.inferenceSource || "UNKNOWN";
-    showResult(kind, output, source);
-    addToHistory({ kind, input: text, output, source });
-    setStatus(
-      source === "ON_DEVICE"
-        ? "Done — answered on-device (Gemini Nano), private and free."
-        : source === "IN_CLOUD"
-          ? "Done — answered in the cloud (Gemini Flash)."
-          : "Done."
-    );
+    // Try the cloud models in order: if one times out (503) or is busy,
+    // fall through to the next instead of failing the whole action.
+    let lastErr = null;
+    for (const cloudModel of CLOUD_MODELS) {
+      try {
+        const activeModel = await getModel(cloudModel);
+        const result = await activeModel.generateContent(prompt);
+        const response = result.response;
+        const output = response.text();
+        // inferenceSource is "ON_DEVICE" or "IN_CLOUD" (JS SDK v12.5.0+).
+        const source = response.inferenceSource || "UNKNOWN";
+        showResult(kind, output, source);
+        addToHistory({ kind, input: text, output, source });
+        setStatus(
+          source === "ON_DEVICE"
+            ? "Done — answered on-device (Gemini Nano), private and free."
+            : source === "IN_CLOUD"
+              ? "Done — answered in the cloud (Gemini Flash)."
+              : "Done."
+        );
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err && err.message ? err.message : String(err);
+        const retryable =
+          /503|429|404|500|502|504|Deadline expired|overloaded|UNAVAILABLE|high demand/i.test(
+            msg
+          );
+        const isLast = cloudModel === CLOUD_MODELS[CLOUD_MODELS.length - 1];
+        if (!retryable || isLast) break;
+        console.warn(
+          "[SakuNotes] cloud model " + cloudModel + " failed, trying next:",
+          msg
+        );
+        setStatus(
+          "The " + cloudModel + " model timed out — trying another cloud model…"
+        );
+      }
+    }
+    if (lastErr) throw lastErr;
   } catch (err) {
     console.error("[SakuNotes] generateContent failed:", err);
     setStatus(
